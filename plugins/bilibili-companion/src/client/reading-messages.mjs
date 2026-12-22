@@ -6,7 +6,20 @@ export function readingPauseMessage(T,code,info){
  return readingMessage(T,info?.failureCauseCode??code,info?.failureDetails)??(Object.hasOwn(REASONS,code)?T(...REASONS[code]):null);
 }
 
+const missingVideo=['暂时取不到原视频。请检查视频是否可播放及账号权限，已有进度保留。','The original video is unavailable. Check playback and account access. Progress is saved.'];
+const missingFrames=['原视频未能生成完整分镜，缺少的画面不会计入进度。','Some video frames could not be decoded. Missing frames do not count toward progress.'];
+const uncertain=['上次模型请求结果待核对，不会自动重发。','The previous model request needs review and will not be submitted again automatically.'];
 export const READING_MESSAGES={
+ BILI_FULL_ORIGINAL_UNAVAILABLE:missingVideo,
+ BILI_FULL_MEDIA_HTTP:missingVideo,
+ BILI_FULL_FRAMES_MISSING:missingFrames,
+ BILI_FULL_DECODE_INCOMPLETE:missingFrames,
+ BILI_FULL_MEDIA_TIMEOUT:['下载视频超时。请检查网络后继续，已读进度保留。','The video download timed out. Check the connection and continue. Progress is saved.'],
+ BILI_FULL_MEDIA_NETWORK:['下载视频时网络中断。请检查网络后继续，已读进度保留。','The connection was interrupted while downloading the video. Check the network and continue. Progress is saved.'],
+ MODEL_OUTPUT_TRUNCATED:['模型回复被截断。已提交的请求可能已收费，系统不会自动重发。','The model response was cut short. The request may have been billed and will not be retried automatically.'],
+ BILI_VISION_UNCERTAIN:uncertain,
+ SOCIAL_MODEL_RESULT_UNKNOWN:uncertain,
+ BILI_CONTROL_STALE:['观看状态已经变化，请刷新后再操作。','The reading has changed. Refresh before trying again.'],
  MODEL_IMAGE_TRANSPORT_UNSUPPORTED:['当前模型连接无法传图片，请换成支持图片输入的连接。','The current model connection cannot send images. Choose a connection that supports image input.'],
  SOCIAL_UNOBSERVED_MATERIAL:['这次重试缺少字幕来源记录，请重新获取材料。','This retry is missing subtitle source records. Obtain the material again.'],
  BILI_VISION_READING_UNAVAILABLE:['暂时无法读取本次观看的检查点。请重试状态。','The checkpoint for this viewing could not be read. Retry the status check.'],

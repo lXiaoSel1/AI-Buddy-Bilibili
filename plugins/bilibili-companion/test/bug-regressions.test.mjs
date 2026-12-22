@@ -130,6 +130,13 @@ test('BUG-PENDING-MEMORY: waiting for a durable host experience receipt does not
 test('BUG-EXPIRED-PAUSE: yesterday paused authorization cannot block a new-day schedule',async()=>{
   const f=fixture(),started=deferred(),release=deferred();let initial;try{
     await f.configure({autonomousEnabled:true});await f.call('schedule.create',{participants:['alpha'],count:1});f.state.materialHook=async()=>{started.resolve();await release.promise;};initial=f.call('tick');await started.promise;await f.call('user.return');release.resolve();await initial;f.state.at=Date.parse('2026-10-26T17:00:00Z');await f.call('schedule.create',{participants:['beta'],count:1});const result=await f.call('idle');assert.equal(result.state,'completed');assert.equal(result.characterId,'beta');
+    assert.equal(f.state.models,1);
+    const yesterday=(await f.call('history.list')).find(a=>a.characterId==='alpha');
+    assert.equal(yesterday.state,'paused','do not erase the old reading');
+    await f.call('tick');assert.equal(f.state.models,1,'automatic idle cannot start a stale unconfirmed schedule');
+    const resumed=await f.call('continue',{activityId:yesterday.id});
+    assert.equal(resumed.state,'completed');assert.equal(resumed.day,'2026-10-25');
+    assert.equal(f.state.models,2);
   }finally{release.resolve();await Promise.allSettled([initial].filter(Boolean));await f.close();}
 });
 

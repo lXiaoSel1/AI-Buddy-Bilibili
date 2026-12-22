@@ -49,7 +49,10 @@ test('actual2.0.2 to2.1 to2.0.2 to2.1 preserves visual in-flight data without ol
  const oldPlan=await call('schedule.create',{participants:['deepseek'],count:1,startMinute:800,endMinute:900});
  const oldActivity=await call('now',{characterId:'deepseek'});assert.equal(oldActivity.state,'completed');assert.equal(state.models,1);assert.equal(service.status().version,'2.0.2');
 
- await reopen(createBilibiliService);assert.equal(service.status().version,'2.1.0');await call('settings.update',{visualAutoApproved:true});
+ // The visual protocol is v2.1. The active package follows its own release version.
+ const currentVersion=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
+ assert.notEqual(currentVersion,'2.0.2');
+ await reopen(createBilibiliService);assert.equal(service.status().version,currentVersion);await call('settings.update',{visualAutoApproved:true});
  const visualPlan=await call('schedule.create',{participants:['deepseek'],count:1,visualReading:true,startMinute:0,endMinute:1440});state.holdRead=true;
  const running=call('tick');running.catch(()=>{});await Promise.race([entered,running.then(result=>{throw Error('Visual reading finished before the cancellable frame phase: '+result.state);})]);
  const inFlight=(await call('history.list')).find(a=>a.visual===true);assert.ok(inFlight,'The new factory must expose the actual in-flight visual activity');assert.equal(inFlight.scheduleId,visualPlan.id);

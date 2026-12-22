@@ -79,7 +79,18 @@ test('specific-video plans still obey account, sleep, window and stop boundaries
  const f=fixture(t);await configure(f);const target=await create(f,{watchMode:'video',videoId});f.state.sleeping=true;
  assert.equal((await f.call('schedule.start',{scheduleId:target.id})).state,'waiting-sleep');assert.equal(f.state.selects.length,0);
  f.state.sleeping=false;await f.call('stop');await assert.rejects(f.call('schedule.start',{scheduleId:target.id,confirm:true}),{code:'BILI_SCHEDULE_NOT_STARTABLE'});assert.equal(f.state.models,0);
- const future=await create(f,{watchMode:'video',videoId,startMinute:1200,endMinute:1320});await assert.rejects(f.call('schedule.start',{scheduleId:future.id}),{code:'BILI_OUTSIDE_WINDOW'});
+ const future=await create(f,{watchMode:'video',videoId,startMinute:1200,endMinute:1320});// Since 2.0.16, the window limits automatic starts only.
+ assert.equal((await f.call('tick')).reason,'BILI_STOPPED');
+ await f.call('settings.update',{autonomousEnabled:false});
+ const manual=await f.call('schedule.start',{scheduleId:future.id});
+ assert.equal(manual.state,'completed');assert.equal(manual.scheduleId,future.id);
+ assert.deepEqual(f.state.selects,[{videoId,characterId:'alpha'}]);
+ assert.equal(f.state.models,1);
+ await f.call('settings.update',{autonomousEnabled:true});
+ assert.equal((await f.call('tick')).reason,'no-eligible-schedule');
+ assert.equal(f.state.selects.length,1);
+ assert.equal(f.state.models,1);
+ assert.equal((await f.call('schedule.list')).find(s=>s.id===future.id).remaining,1);
  f.state.accountId='different';await assert.rejects(f.call('schedule.list'),{code:'BILI_ACCOUNT_CHANGED'});
 });
 

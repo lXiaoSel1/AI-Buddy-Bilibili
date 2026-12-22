@@ -14,7 +14,7 @@ function fixture(options={}){
   const directory=mkdtempSync(join(dataRoot,'bili202-')),databasePath=join(directory,'plugin.sqlite');
   const state={at:Date.parse('2026-10-25T17:00:00Z'),selects:0,models:0,offers:[],leases:new Map(),shareWorthy:false,...options};
   const catalog=[{ref:'managed-bilibili',label:'测试B站连接',platform:'bilibili'},{ref:'managed-model',label:'测试活动模型',platform:'model'}];
-  const host={async invoke(method,payload){
+  const host={async describe(){await state.beforeFeatures?.();return {features:[]};},async invoke(method,payload){
     if(method==='social.context.read'){
       if(payload.purpose==='plugin-background')return {accountId:'account-1',managedConnections:catalog,permissions:['plugin.activity']};
       if(payload.purpose==='manage-plugin')return {accountId:'account-1',permissions:['plugin.manage'],availableCharacters:[{id:'alpha',label:'甲角色'},{id:'beta',label:'乙角色'}],managedConnections:catalog};
@@ -85,8 +85,13 @@ test('E2: “watch now” on a plan row starts that plan inside its window and c
     assert.equal(result.state,'completed');assert.equal(result.characterId,'beta');assert.equal(result.scheduleId,plan.id);
     const after=(await f.call('schedule.list')).find(s=>s.id===plan.id);assert.equal(after.remaining,1);assert.equal(after.state,'scheduled');
     const evening=await f.call('schedule.create',{participants:['alpha'],count:1,startMinute:1200,endMinute:1320});
-    await assert.rejects(f.call('schedule.start',{scheduleId:evening.id}),{code:'BILI_OUTSIDE_WINDOW'});
-    assert.equal((await f.call('schedule.list')).find(s=>s.id===evening.id).state,'scheduled','an early press changes nothing');
+    // 2.0.16 permits an explicit same-day request outside the automation window.
+    const early=await f.call('schedule.start',{scheduleId:evening.id});
+    assert.equal(early.state,'completed');assert.equal(early.characterId,'alpha');
+    assert.equal(early.scheduleId,evening.id);assert.equal(f.state.models,2);
+    const counted=(await f.call('schedule.list')).find(s=>s.id===evening.id);
+    assert.equal(counted.remaining,0);assert.equal(counted.state,'completed');
+    await assert.rejects(f.call('schedule.start',{scheduleId:evening.id}),{code:'BILI_SCHEDULE_NOT_STARTABLE'});
     await assert.rejects(f.call('schedule.start',{scheduleId:'nope'}),{code:'BILI_NOT_FOUND'});
     await f.call('stop');
     await assert.rejects(f.call('schedule.start',{scheduleId:plan.id}),{code:'BILI_SCHEDULE_NOT_STARTABLE'},'stop cancelled the plans');
@@ -108,4 +113,31 @@ test('E2: a plan can be cancelled from its row; a paused viewing of it ends with
     const ended=(await f.call('history.list'))[0];assert.equal(ended.state,'cancelled');assert.equal(ended.lastFailureCode,'BILI_SCHEDULE_CANCELLED');
     assert.equal((await f.call('continue')).reason,'no-eligible-schedule','nothing left to continue');
   }finally{release?.();await f.close();}
+});
+
+test('automatic start waits for its own window; same-day manual start cannot use a future quota day',async()=>{
+ const f=fixture();try{
+  await f.configure({autonomousEnabled:true});
+  const plan=await f.call('schedule.create',{participants:['alpha'],count:1,startMinute:1200,endMinute:1320});
+  const future=await f.call('schedule.create',{participants:['beta'],count:1,day:'2026-10-26'});
+  await assert.rejects(f.call('schedule.start',{scheduleId:future.id}),{code:'BILI_SCHEDULE_NOT_STARTABLE'});
+  assert.equal((await f.call('tick')).reason,'no-eligible-schedule');
+  assert.equal((await f.call('schedule.list')).find(s=>s.id===plan.id).state,'scheduled');
+  assert.equal(f.state.selects,0);assert.equal(f.state.models,0);
+  assert.deepEqual((await f.call('quota.read')).rows,[]);
+  f.state.at=Date.parse('2026-10-26T00:00:00Z'); // 20:00 local, Oct 25
+  assert.equal((await f.call('tick')).scheduleId,plan.id);
+  assert.equal(f.state.models,1);
+ }finally{await f.close();}
+});
+
+test('automatic schedule which expires during capabilities lookup spends no quota or model calls',async()=>{
+ const f=fixture();try{
+  await f.configure({autonomousEnabled:true});
+  await f.call('schedule.create',{participants:['alpha'],count:1,startMinute:720,endMinute:840});
+  f.state.beforeFeatures=()=>{f.state.at=Date.parse('2026-10-25T18:00:00Z');};
+  assert.equal((await f.call('tick')).reason,'BILI_OUTSIDE_WINDOW');
+  assert.equal(f.state.selects,0);assert.equal(f.state.models,0);
+  assert.deepEqual((await f.call('quota.read')).rows,[]);
+ }finally{await f.close();}
 });
