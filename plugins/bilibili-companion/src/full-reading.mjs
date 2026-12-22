@@ -24,14 +24,14 @@ function normalizeFullReading(value){
 export const parseFullReadingUnderstanding=result=>normalizeFullReading(parseModelResponse(result));
 const SUMMARY_EVIDENCE_RULE='bili-full-summary-evidence-v2';
 
-export function verifiedFullReadingUnderstanding(result,material,stepKind,validation){
+export function verifiedFullReadingUnderstanding(result,material,stepKind,validation,admission){
  const understanding=parseFullReadingUnderstanding(result);
  if(validation===undefined)return understanding;
  const ids=new Set(material?.items?.map(item=>item.id)??[]),ignored=validation?.ignoredEvidenceRefs,refs=understanding?.evidenceRefs;
  assert(stepKind==='summary'&&validation?.rule===SUMMARY_EVIDENCE_RULE&&Array.isArray(ignored)&&ignored.length>0&&new Set(ignored).size===ignored.length&&Array.isArray(refs)&&ignored.every(id=>typeof id==='string'&&refs.includes(id)&&!ids.has(id)),'BILI_FULL_RESULT_CONFLICT','Invalid host summary evidence validation');
  const excluded=new Set(ignored);
  const normalized={...understanding,evidenceRefs:refs.filter(id=>!excluded.has(id))};
- assert(validVisualUnderstanding(normalized,ids)&&normalized.completedMaterial===true,'BILI_FULL_RESULT_CONFLICT','The verified summary must retain complete evidence for its own batch');
+ assert(validVisualUnderstanding(normalized,ids,admission)&&normalized.completedMaterial===true,'BILI_FULL_RESULT_CONFLICT','The verified summary must retain complete evidence for its own batch');
  return normalized;
 }
 
@@ -56,11 +56,15 @@ export function recoverFullReadingRecord(record,state,writeResult,readResult=nul
  // A legacy checkpoint may have committed before its activity row. Without a
  // pending submission, the retained local index AND original receipt must match.
  if(!pending&&(!prior||!readResult))return record;
- const call=state.calls?.find(value=>value.stepId===receipt.stepId),ids=new Set(receipt.material?.items?.map(item=>item.id)??[]),schemaValid=validVisualUnderstanding(receipt.understanding,ids,{processed:call?.processed===true&&!invalid&&!upgrade}),processed=!!(schemaValid&&receipt.understanding.completedMaterial===true);
+ const call=state.calls?.find(value=>value.stepId===receipt.stepId),ids=new Set(receipt.material?.items?.map(item=>item.id)??[]);
+ // Apply the same admission rules before and after removing host-verified
+ // earlier references. Pending transport outcomes and upgrades stay strict.
+ const admission={processed:call?.status==='completed'&&call.processed===true&&!invalid&&!upgrade};
+ const schemaValid=validVisualUnderstanding(receipt.understanding,ids,admission),processed=!!(schemaValid&&receipt.understanding.completedMaterial===true);
  assert(receipt.readingId===record.readingId&&receipt.readingId===state.readingId&&receipt.planHash===record.planHash&&receipt.planHash===state.planHash&&call?.status==='completed'&&call.processed===!invalid&&call.providerRequestId===receipt.providerRequestId&&typeof receipt.providerRequestId==='string'&&receipt.providerRequestId&&typeof receipt.inputHash==='string'&&receipt.inputHash&&Array.isArray(receipt.material?.items)&&receipt.material.items.length>0,'BILI_FULL_RESULT_CONFLICT','Recovery receipt differs from the retained original submission');
  if(validation!==undefined){
   assert(!invalid&&call.stepKind==='summary'&&receipt.stepKind==='summary'&&(!call.inputHash||call.inputHash===receipt.inputHash)&&(receipt.result?.providerRequestId??receipt.result?.requestId??receipt.result?.usageReceipt?.providerRequestId)===receipt.providerRequestId,'BILI_FULL_RESULT_CONFLICT','The host validation must identify the paid summary batch');
-  assert(isDeepStrictEqual(verifiedFullReadingUnderstanding(receipt.result,receipt.material,receipt.stepKind,validation),receipt.understanding),'BILI_FULL_RESULT_CONFLICT','The verified summary must match the original response');
+  assert(isDeepStrictEqual(verifiedFullReadingUnderstanding(receipt.result,receipt.material,receipt.stepKind,validation,admission),receipt.understanding),'BILI_FULL_RESULT_CONFLICT','The verified summary must match the original response');
  }
  if(pending)assert(receipt.stepId===pending.stepId&&receipt.inputHash===pending.inputHash,'BILI_FULL_RESULT_CONFLICT','Recovery must match the exact pending input');
  assert(invalid?!processed&&receipt.schemaInvalid===!schemaValid&&receipt.result&&typeof receipt.result==='object':processed,'BILI_FULL_RESULT_CONFLICT','A complete evidence-linked host receipt or its original known-invalid result is required');

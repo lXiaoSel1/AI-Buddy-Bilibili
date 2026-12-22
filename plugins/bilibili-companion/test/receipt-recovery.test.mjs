@@ -7,6 +7,31 @@ const state=()=>({readingId:'reading',planHash:'plan',phase:'paused',modelReason
 test('a verified host receipt consumes only the original pending batch and preserves earlier results',()=>{const writes=[],record=local(),next=recoverFullReadingRecord(record,state(),value=>{writes.push(value);return 'original-ref';});assert.equal(next.pending,null);assert.equal(next.results.batch.providerRequestId,'paid-original');assert.deepEqual(next.results.earlier,record.results.earlier);assert.equal(writes.length,1);assert.equal(next.recoveredResults,undefined);assert.equal(recoverFullReadingRecord(next,state(),()=>{throw Error('must not rewrite');}),next);});
 test('an unknown batch without a complete receipt stays pending and never initiates a model',()=>{const record=local(),view={...state(),recoveredResults:[]};assert.equal(recoverFullReadingRecord(record,view,()=>{throw Error('no receipt');}),record);assert.ok(record.pending);});
 test('a receipt for another plan, batch, input or provider is rejected before writes',()=>{for(const patch of [{planHash:'another'},{stepId:'another'},{inputHash:'changed'},{providerRequestId:'other'},{understanding:{...result.understanding,evidenceRefs:['invented']}}]){const view=state();Object.assign(view.recoveredResults[0],patch);assert.throws(()=>recoverFullReadingRecord(local(),view,()=>{throw Error('must not write');}),{code:'BILI_FULL_RESULT_CONFLICT'});}});
+test('F2 legacy paid summary with verified earlier evidence restores only an already processed result',()=>{
+ const view=state(),receipt=view.recoveredResults[0],call=view.calls[0],writes=[];
+ Object.assign(call,{stepKind:'summary',inputHash:receipt.inputHash});
+ receipt.stepKind='summary';receipt.understanding.notes='';
+ receipt.fullReadingValidation={rule:'bili-full-summary-evidence-v2',ignoredEvidenceRefs:['earlier']};
+ receipt.result={requestId:receipt.providerRequestId,text:JSON.stringify({...receipt.understanding,evidenceRefs:['evidence','earlier']})};
+ const write=value=>{writes.push(value);return 'result-ref';};
+ for(const status of ['unknown','submitted']){
+  const invalid=structuredClone(view);invalid.calls[0].status=status;
+  assert.throws(()=>recoverFullReadingRecord(local(),invalid,write),{code:'BILI_FULL_RESULT_CONFLICT'});
+ }
+ const rejected=structuredClone(view);rejected.calls[0].processed=false;
+ assert.throws(()=>recoverFullReadingRecord(local(),rejected,write),{code:'BILI_FULL_RESULT_CONFLICT'});
+ const upgrade={...local(),pending:null,invalidReceipts:{batch:{providerRequestId:receipt.providerRequestId,resultRef:'invalid-ref'}}};
+ const original={stepId:'batch',providerRequestId:receipt.providerRequestId,result:receipt.result,material:receipt.material,schemaInvalid:true};
+ assert.throws(()=>recoverFullReadingRecord(upgrade,view,write,()=>original),{code:'BILI_FULL_RESULT_CONFLICT'});
+ const mismatch=structuredClone(view);mismatch.recoveredResults[0].result.text=receipt.result.text.replace('earlier','invented');
+ assert.throws(()=>recoverFullReadingRecord(local(),mismatch,write),{code:'BILI_FULL_RESULT_CONFLICT'});
+ assert.equal(writes.length,0);
+ const next=recoverFullReadingRecord(local(),view,write);
+ assert.equal(next.pending,null);assert.equal(next.results.batch.resultRef,'result-ref');
+ assert.equal(writes.length,1);assert.deepEqual(writes[0].understanding,receipt.understanding);
+ assert.deepEqual(writes[0].fullReadingValidation,receipt.fullReadingValidation);
+});
+
 test('ordinary checkpoint synchronization never persists private recovery payloads',()=>{assert.equal(syncFullReadingRecord(local(),state()).recoveredResults,undefined);});
 
 
