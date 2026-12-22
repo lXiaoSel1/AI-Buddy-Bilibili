@@ -134,9 +134,13 @@ test('automatic start waits for its own window; same-day manual start cannot use
 test('automatic schedule which expires during capabilities lookup spends no quota or model calls',async()=>{
  const f=fixture();try{
   await f.configure({autonomousEnabled:true});
-  await f.call('schedule.create',{participants:['alpha'],count:1,startMinute:720,endMinute:840});
+  const first=await f.call('schedule.create',{participants:['alpha'],count:1,startMinute:720,endMinute:840});
+  const second=await f.call('schedule.create',{participants:['beta'],count:1,startMinute:900,endMinute:1000});
   f.state.beforeFeatures=()=>{f.state.at=Date.parse('2026-10-25T18:00:00Z');};
   assert.equal((await f.call('tick')).reason,'BILI_OUTSIDE_WINDOW');
+  const plans=await f.call('schedule.list');
+  for(const id of [first.id,second.id])assert.equal(plans.find(s=>s.id===id).state,'scheduled');
+  assert.deepEqual(await f.call('history.list'),[]);
   assert.equal(f.state.selects,0);assert.equal(f.state.models,0);
   assert.deepEqual((await f.call('quota.read')).rows,[]);
  }finally{await f.close();}

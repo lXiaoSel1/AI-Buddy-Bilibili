@@ -284,14 +284,15 @@ export function createBilibiliApp(React){
       !schedules.length&&h('div',{className:'bili-card'},h('p',{className:'bili-mut'},T('还没有预约。新增一个，她会在那段时间里自己去看。','No plans yet. Add one and she will watch during that time.'))),
       ...schedules.map(s=>{
         const st=s.expired?['已过期','Expired','muted']:SCHEDULE[s.state],mine=planVideos(s.id),last=mine.find(a=>a.video),finished=['done','completed'].includes(s.state);
-        const open=s.day===today&&minute>=s.startMinute&&minute<s.endMinute,startable=!s.expired&&['scheduled','waiting-sleep'].includes(s.state)&&s.remaining>0&&s.day===today;
+        const paused=s.state==='paused'&&mine.find(a=>a.state==='paused');
+        const open=s.day===today&&minute>=s.startMinute&&minute<s.endMinute,startable=!s.expired&&!paused&&['scheduled','waiting-sleep','paused'].includes(s.state)&&s.remaining>0&&s.day===today;
         const playing=s.state==='running'&&current?.scheduleId===s.id&&current.video;
         const title=finished&&last?last.video.title??last.video.videoId:playing?current.video.title??current.video.videoId:s.watchMode==='video'?T('指定视频 · {id}','Specific video · {id}').replace('{id}',s.videoId):T('按兴趣挑选 · 还剩 {n} 个','Picked by interest · {n} left').replace('{n}',s.remaining);
         const buttons=[];
         if(s.requiresConfirmation)buttons.push(h('button',{key:'confirm',type:'button',className:'pri sm',disabled:working||watching||!meta.todayAllowed||s.day!==today,onClick:()=>act('schedule.start',{scheduleId:s.id,confirm:true,confirmOnly:true})},T('确认预约','Confirm plan')));
         if(startable&&!s.requiresConfirmation)buttons.push(h('button',{key:'watch',type:'button',className:'pri sm',disabled:working||watching||!meta.todayAllowed,onClick:()=>startWatch('schedule.start',{scheduleId:s.id,visual:true})},Icon('play',14),T('现在看','Watch now')));
         if(startable&&!open)buttons.push(h('span',{key:'when',className:'bili-cap'},minute<s.startMinute?T('自动观看从 {t} 开始','Automatic watching starts at {t}').replace('{t}',hhmm(s.startMinute)):T('今天的自动观看时段已过','Today’s automatic watching window has ended')));
-        if(s.state==='paused'&&!s.requiresConfirmation)buttons.push(h('button',{key:'go',type:'button',className:'pri sm',disabled:working||watching,onClick:()=>startWatch('continue')},Icon('play',14),T('继续','Continue')));
+        if(paused&&!s.requiresConfirmation)buttons.push(h('button',{key:'go',type:'button',className:'pri sm',disabled:working||watching||!meta.todayAllowed,onClick:()=>startWatch('continue',{activityId:paused.id})},Icon('play',14),T('继续','Continue')));
         if(finished&&mine.length)buttons.push(h('button',{key:'rec',type:'button',className:'ghost sm',onClick:()=>toHistory(mine[0].id)},T('看记录','History')));
         const items=[!finished&&mine.length&&['rec',T('看记录','History'),()=>toHistory(mine[0].id)],!s.expired&&!['cancelled','completed','done','running'].includes(s.state)&&['cancel',T('取消这个预约','Cancel this plan'),()=>act('schedule.cancel',{scheduleId:s.id})]].filter(Boolean);
         if(items.length)buttons.push(menu(s.id,items));

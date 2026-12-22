@@ -113,8 +113,13 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
        state.calls?.some(value=>['submitted','unknown'].includes(value.status))||
        !call||call.stepId!==proof.stepId||call.status!=='completed'||call.processed!==false||call.providerRequestId!==proof.providerRequestId)return;
     const local=checkpoint(a.id),receipt=state.recoveredResults?.[0],step=proof.stepId;
+    // Older checkpoints may have archived the invalid index immediately
+    // after approval. Only the exact existing host grant can reopen that gap.
+    const archived=state.approvedRetry&&!state.retryBatch&&local?.retriedReceipts?.[step];
+    const retained=local?.invalidReceipts?.[step]??archived;
     if(!local||local.pending||local.needsReview||!local.confirmed||local.planHash!==state.planHash||local.results?.[step]||
-       Object.keys(local.invalidReceipts??{}).length!==1||local.invalidReceipts[step]?.providerRequestId!==proof.providerRequestId||
+       Object.keys(local.invalidReceipts??{}).length!==(archived?0:1)||retained?.providerRequestId!==proof.providerRequestId||
+       archived&&archived.inputHash!==proof.inputHash||
        receipt?.receiptKind!=='invalid'||receipt.stepId!==step||receipt.providerRequestId!==proof.providerRequestId||
        receipt.readingId!==a.id||receipt.planHash!==state.planHash||receipt.inputHash!==proof.inputHash)return;
     const raw=readFullResult(a.id,step);
@@ -127,7 +132,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
     state=retry?{...safeState,retryBatch:retry}:safeState;
     const local=checkpoint(a.id),confirmationAccepted=state.confirmed===true&&a.pauseReason==='BILI_FULL_PLAN_CONFIRMATION_REQUIRED'&&['reading','completed'].includes(state.phase),phase=terminal.has(a.state)?a.state:a.state==='paused'&&!confirmationAccepted&&!(state.confirmed!==true&&state.phase==='awaiting-confirmation')?'paused':state.phase,needsReview=state.needsReview===true||a.needsReview===true||!!local?.pending;
     const currentReason=needsReview||['paused','failed','partial','cancelled','unknown'].includes(phase),pauseReason=['paused','cancelled'].includes(phase)&&!confirmationAccepted?a.pauseReason??null:null;
-    return {...state,readingStage:readingStage(state),activityId:a.id,activityRevision:a.statusRevision??0,readingRevision:state.revision??0,pauseReason,phase,modelReason:currentReason?a.lastFailureCode??state.modelReason??null:null,needsReview,failureDetails:currentReason?a.failureDetails??null:null,failureCauseCode:currentReason?a.failureCauseCode??null:null,recoverableZeroCall:recoverableZeroCall(a,state),results:Object.values(local?.results??{}).map(x=>x.understanding?x:readFullResult(a.id,x.stepId)).filter(x=>x?.understanding).map(x=>({stepId:x.stepId,summary:x.understanding.summary,notes:x.understanding.notes,evidenceRefs:x.understanding.evidenceRefs}))};
+    return {...state,readingStage:readingStage(state),activityId:a.id,activityRevision:a.statusRevision??0,readingRevision:state.revision??0,pauseReason,phase,modelReason:retry?'BILI_FULL_MATERIAL_NOT_COMPLETED':currentReason?a.lastFailureCode??state.modelReason??null:null,needsReview,failureDetails:currentReason?a.failureDetails??null:null,failureCauseCode:currentReason?a.failureCauseCode??null:null,recoverableZeroCall:recoverableZeroCall(a,state),results:Object.values(local?.results??{}).map(x=>x.understanding?x:readFullResult(a.id,x.stepId)).filter(x=>x?.understanding).map(x=>({stepId:x.stepId,summary:x.understanding.summary,notes:x.understanding.notes,evidenceRefs:x.understanding.evidenceRefs}))};
   }
   function activities(accountId=null,states=null,limit=null){
     const old=[],extra=["(key GLOB 'video-activity:*' OR key GLOB 'visual-activity-v21:*' OR key GLOB 'full-activity-v206:*')"],args=[];if(accountId!==null){old.push('account_id=?');extra.push("json_extract(value,'$.accountId')=?");args.push(accountId);}if(states){const marks=states.map(()=>'?').join(',');old.push('state IN ('+marks+')');extra.push("json_extract(value,'$.state') IN ("+marks+')');args.push(...states);}const end=' ORDER BY rowid DESC'+(limit?' LIMIT '+limit:'');
@@ -135,7 +140,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
   }
   const activityRevisions=new Map();
   const save=a=>{a.statusRevision=Math.max(a.statusRevision??0,activityRevisions.get(a.id)??0)+1;activityRevisions.set(a.id,a.statusRevision);a.updatedAt=now();if(a.readingMode==='full-v1')store.set('full-activity-v206:'+a.id,a);else if(a.visual===true)store.set('visual-activity-v21:'+a.id,a);else if(a.videoPlan===true)store.set('video-activity:'+a.id,a);else db.prepare('INSERT INTO bili_activities(id,account_id,character_id,day,state,data) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data').run(a.id,a.accountId,a.characterId,a.day,a.state,JSON.stringify(a));return a;};
-  function readFullResult(activityId,stepId){const local=checkpoint(activityId),entry=local?.results?.[stepId]??local?.invalidReceipts?.[stepId];return entry?.understanding?entry:store.get(entry?.resultRef??'full-result-v206:'+activityId+':'+stepId,null);}
+  function readFullResult(activityId,stepId){const local=checkpoint(activityId),entry=local?.results?.[stepId]??local?.invalidReceipts?.[stepId]??local?.retriedReceipts?.[stepId];return entry?.understanding?entry:store.get(entry?.resultRef??'full-result-v206:'+activityId+':'+stepId,null);}
   function writeFullResult(activityId,value,{priorInvalid}={}){let key='full-result-v206:'+activityId+':'+value.stepId;if(priorInvalid){const local=checkpoint(activityId),entry=local?.invalidReceipts?.[value.stepId],parsed=verifiedFullReadingUnderstanding(priorInvalid.result,value.material,'summary',value.fullReadingValidation),ids=new Set(value.material?.items?.map(item=>item.id)??[]);assert(entry&&!local.results?.[value.stepId]&&entry.providerRequestId===value.providerRequestId&&JSON.stringify(readFullResult(activityId,value.stepId))===JSON.stringify(priorInvalid)&&priorInvalid.schemaInvalid===true&&priorInvalid.stepId===value.stepId&&priorInvalid.providerRequestId===value.providerRequestId&&validVisualUnderstanding(parsed,ids)&&parsed.completedMaterial===true&&JSON.stringify(parsed)===JSON.stringify(value.understanding)&&JSON.stringify(priorInvalid.material)===JSON.stringify(value.material),'BILI_FULL_RESULT_CONFLICT','A derived result must match the retained original invalid receipt');key='full-recovered-result-v207:'+activityId+':'+value.stepId;}const prior=store.get(key,null);assert(!prior||JSON.stringify(prior)===JSON.stringify(value),'BILI_FULL_RESULT_CONFLICT','An original batch receipt cannot be overwritten');if(!prior)store.set(key,value);return key;}
   function applyReceiptRecovery(current,local,state){
     const next=recoverFullReadingRecord(local,state,(result,options)=>writeFullResult(current.id,result,options),stepId=>readFullResult(current.id,stepId));if(next===local)return;
@@ -280,7 +285,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
     if(!raw?.complete||raw.coverage==='description'||!Number.isFinite(raw.fetchedAt)||raw.fetchedAt>now()||now()-raw.fetchedAt>86400000||video.cid&&raw.videoCid!==video.cid)return null;
     try{return normalizeMaterial(raw,video);}catch{return null;}
   }
-  async function perform(a,c,signal,principal){
+  async function perform(a,c,signal,principal,approvedRetry=null){
     const leaseAttemptId=a.id+':attempt:'+randomUUID();let lease,materialReused=!!a.material;const retainedVideo=a.video;
     try{
       lease=await host.invoke('activity.lease',{sourcePluginId:PLUGIN_ID,contextToken:c.contextToken,activityId:leaseAttemptId,kind:'bilibili',generation:c.generation},{signal});
@@ -334,7 +339,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
           store.transaction(()=>{store.set(a.fullMaterialsRef,materials);delete a.fullMaterials;save(a);});
         }
         a.state='understanding';save(a);await bubble(a);
-        const result=await runFullReading({a,c,lease,host,materials:store.get('full-materials-v206:'+a.id,[]),signal,check:()=>check(c,lease,a,signal),readRecord:()=>store.get('reading-full-v1:'+a.id,null),transaction:fn=>store.transaction(fn),writeRecord:value=>store.transaction(()=>{store.set('reading-full-v1:'+a.id,value);save(a);}),readResult:stepId=>readFullResult(a.id,stepId),writeResult:value=>writeFullResult(a.id,value)});
+        const result=await runFullReading({a,c,lease,host,approvedRetry,materials:store.get('full-materials-v206:'+a.id,[]),signal,check:()=>check(c,lease,a,signal),readRecord:()=>store.get('reading-full-v1:'+a.id,null),transaction:fn=>store.transaction(fn),writeRecord:value=>store.transaction(()=>{store.set('reading-full-v1:'+a.id,value);save(a);}),readResult:stepId=>readFullResult(a.id,stepId),writeResult:value=>writeFullResult(a.id,value)});
         if(result.awaitingConfirmation){a.state='paused';a.pauseReason='BILI_FULL_PLAN_CONFIRMATION_REQUIRED';a.lastFailureCode=null;a.needsReview=false;save(a);await bubble(a);return a;}
         a.material=result.material;a.providerRequestId=result.providerRequestId;a.modelState='returned';a.effective=result.complete;a.understanding=result.understanding;save(a);
       }
@@ -394,6 +399,12 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
       if(['BILI_SCHEDULE_EXPIRED','BILI_OUTSIDE_WINDOW'].includes(error.code)&&a.modelState==='returned'&&a.understanding){a.finishedAfterWindow=true;a.lastFailureCode=error.code;recordUnderstanding(a);await flushOutbox(a.accountId);return row(a.id);}
       const cause=inflight.get(a.id)?.reason;
       a.state=cause==='stop'||cause==='today-forbidden'||cause==='close'?'cancelled':['user-return','pause','settings-changed','autonomous-disabled'].includes(cause)?'paused':error.code==='BILI_CANCELLED'||platformPause(error.code)||isVisualPause(error.code)||isFullReadingPause(error.code)?'paused':'failed';
+      // An unavailable lease or transport before the replacement is submitted
+      // must not strand the approved payment in a terminal activity.
+      if(approvedRetry&&a.state==='failed'&&a.modelState!=='started'){
+        const local=checkpoint(a.id),step=approvedRetry.stepId;
+        if(!local?.pending&&(local?.invalidReceipts?.[step]??local?.retriedReceipts?.[step])?.providerRequestId===approvedRetry.providerRequestId)a.state='paused';
+      }
       a.pauseReason=cause??(platformPause(error.code)||isVisualPause(error.code)||isFullReadingPause(error.code)?error.code:null);a.lastFailureCode=error.code??'BILI_ACTIVITY_FAILED';a.needsReview=a.modelState==='started';
       if(error.code==='BILI_FULL_CUES_INVALID'&&['invalid-tracks','invalid-track','empty-track','invalid-id','invalid-text','invalid-time','duplicate-cue'].includes(error.details?.reason)){
         const {cid,page,reason}=error.details;
@@ -671,6 +682,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
             return await tick(principal,accountId,true,expectedEpoch,a.id,guard);
           }
           const state=value.reading??value;guard();assert(state.readingId===a.id&&typeof state.planHash==='string'&&state.planHash===(record()?.planHash??hostOnlyPreview?.planHash),'BILI_FULL_RESULT_CONFLICT','The host must retain the original frozen plan');assert(state.confirmed===true,'BILI_FULL_PLAN_CONFIRMATION_REQUIRED','Preview and confirm the full plan first');assert(state.needsReview!==true&&(!Array.isArray(state.calls)||!state.calls.some(x=>['submitted','unknown'].includes(x.status))),'BILI_VISION_UNCERTAIN','An unknown submission cannot be resumed');
+          let approvedRetry=null;
           if(payload.retryBatch!==undefined){
             const retry=verifiedRetry(a,state);
             assert(action==='reading.continue'&&payload.confirmed===true&&payload.planHash===state.planHash&&retry&&
@@ -688,11 +700,12 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
               assert(approved.readingId===a.id&&approved.planHash===state.planHash&&isDeepStrictEqual(approved.approvedRetry,retry)&&
                !inflight.has(a.id)&&JSON.stringify(row(a.id))===original&&JSON.stringify(record())===originalCheckpoint&&
                verifiedRetry(a,state),'BILI_CONTROL_STALE','The rejected receipt changed during retry approval');
-              const next=record(),step=retry.stepId;
-              next.retriedReceipts={...next.retriedReceipts,[step]:{...next.invalidReceipts[step],inputHash:retry.inputHash,approvedAt:now()}};
-              delete next.invalidReceipts[step];
-              store.set('reading-full-v1:'+a.id,next);
+              // Pass permission only to this explicit invocation. Archive the
+              // original atomically with the new pending submission, not here.
+              approvedRetry={...retry,approvedAt:now()};
             });
+          }else if(state.approvedRetry){
+            throw fail('BILI_FULL_MATERIAL_NOT_COMPLETED','Use the original confirmed retry to resume this rejected batch');
           }else if(action==='reading.continue'&&invalidAtStart){
             store.transaction(()=>{
               guard();
@@ -708,7 +721,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
           }else if(action==='reading.confirm'){
             const current=row(a.id);assert(JSON.stringify(current)===original,'BILI_CONTROL_STALE','The reading changed while confirmation was being checked');store.set('reading-full-v1:'+a.id,syncFullReadingRecord(record()??{results:{},pending:null},state));
           }
-          guard();const current=row(a.id);if(current.state!=='paused')return fullReadingView(current,state);store.set('stopped',false);store.set('pausedByUser',false);store.set('chatActive',false);return await tick(principal,accountId,true,expectedEpoch,a.id,guard);
+          guard();const current=row(a.id);if(current.state!=='paused')return fullReadingView(current,state);store.set('stopped',false);store.set('pausedByUser',false);store.set('chatActive',false);return await tick(principal,accountId,true,expectedEpoch,a.id,guard,null,approvedRetry);
           }finally{mutation?.release();}
         }
         throw fail('BILI_FULL_PLAN_FROZEN','This action is not part of the frozen complete-reading plan');
@@ -773,7 +786,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
       for(const s of allSchedules(accountId))if(!terminal.has(s.state)){s.state='cancelled';confirmedPlans.delete(s.id);saveSchedule(s);}
     });
   }
-  async function tick(principal,accountId,manual,expectedEpoch,targetActivityId=null,claimGuard=null,loadSummaryCheckpoint=null){
+  async function tick(principal,accountId,manual,expectedEpoch,targetActivityId=null,claimGuard=null,loadSummaryCheckpoint=null,approvedRetry=null){
     assertCurrent(expectedEpoch);claimGuard?.();
     if(store.get('stopped',false))return {resumed:false,reason:'BILI_STOPPED'};
     if(store.get('chatActive',false))return {resumed:false,reason:'user-chat-active'};
@@ -812,7 +825,7 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
           reserve(paused.id,accountId,paused.day,'watch');clearResumedPause(paused,now());paused.state='selecting';save(paused);if(paused.scheduleId){const parent=getSchedule(paused.scheduleId);if(parent&&parent.state!=='cancelled'){parent.state='running';saveSchedule(parent);}}return true;
         });
         if(!claimed)return {resumed:false,reason:'activity-already-resuming'};
-        const controller=new AbortController(),entry={controller,accountId,reason:null,promise:null};inflight.set(paused.id,entry);entry.promise=perform(paused,c,controller.signal,principal);const result=await entry.promise;
+        const controller=new AbortController(),entry={controller,accountId,reason:null,promise:null};inflight.set(paused.id,entry);entry.promise=perform(paused,c,controller.signal,principal,approvedRetry);const result=await entry.promise;
         if(paused.scheduleId&&['completed','partial','recording'].includes(result.state))store.transaction(()=>settleScheduleOnce(result));
         return result;
       }catch(error){if(['BILI_CONTROL_STALE','BILI_CLOSED'].includes(error.code))throw error;blocked={resumed:false,reason:error.code??'BILI_RESUME_FAILED'};}
@@ -845,7 +858,14 @@ export function createBilibiliService({databasePath,host,platform=null,now=Date.
       if(['completed','partial','recording'].includes(result.state))store.transaction(()=>settleScheduleOnce(result));
       else{const current=getSchedule(schedule.id);if(current&&current.state!=='cancelled'){current.state=result.state==='paused'?'paused':'failed';saveSchedule(current);}}
       return result;
-    }catch(error){if(getSchedule(schedule.id)?.state==='running'){schedule.state='paused';saveSchedule(schedule);}return {resumed:false,reason:error.code??'BILI_SCHEDULE_FAILED'};}
+    }catch(error){
+      if(getSchedule(schedule.id)?.state==='running'){
+        // No activity was admitted when discovery crossed the start boundary.
+        schedule.state=['BILI_OUTSIDE_WINDOW','BILI_SCHEDULE_EXPIRED','BILI_SCHEDULE_NOT_STARTABLE'].includes(error.code)?'scheduled':'paused';
+        saveSchedule(schedule);
+      }
+      return {resumed:false,reason:error.code??'BILI_SCHEDULE_FAILED'};
+    }
   }
   // The plan's window controls automatic starts only. A same-day manual
   // start counts toward the plan and skips both automatic and off-peak waits.

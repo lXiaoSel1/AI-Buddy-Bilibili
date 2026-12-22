@@ -43,7 +43,9 @@ async function fixture(t){
    if(op==='continue'){
     assert.equal(p.confirmed,true);assert.equal(p.planHash,reading.planHash);
     assert.deepEqual(p.retryBatch,reading.retryBatch);
+    state.approvals=(state.approvals??0)+1;
     reading.approvedRetry=reading.retryBatch;delete reading.retryBatch;
+    if(state.sleepAfterApproval)scope.sleeping=true;
     if(state.loseApproval){state.loseApproval=false;throw Object.assign(Error('IPC disconnected'),{code:'IPC_DISCONNECTED'});}
     return clone(reading);
    }
@@ -466,4 +468,50 @@ test('F2 rejects mismatched local receipt and an uncertain submission before ret
  assert.equal((await f.call('reading.get',{activityId})).retryBatch,undefined);
  await assert.rejects(f.call('reading.continue',payload),{code:'BILI_VISION_UNCERTAIN'});
  assert.equal(f.state.models.length,0);
+});
+
+test('F2 approval survives interruption before tick and restart without automatic charge or fresh grant',async t=>{
+ const f=await fixture(t),{activityId,key,resultRef,invalid,payload}=await seedRejectedBatch(f);
+ f.state.sleepAfterApproval=true;
+ assert.equal((await f.call('reading.continue',payload)).reason,'waiting-sleep');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,0);
+ f.scope.sleeping=false;
+ await f.restart();
+ const view=await f.call('reading.get',{activityId});
+ assert.deepEqual(view.retryBatch,payload.retryBatch);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ assert.equal(f.state.models.length,0);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.models.length,1);assert.equal(f.state.approvals,1);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ assert.equal(f.readKV(key).retriedReceipts[invalid.stepId].resultRef,resultRef);
+});
+
+test('F2 archived original from a prior interrupted grant needs an explicit click for the same grant',async t=>{
+ const f=await fixture(t),{activityId,key,resultRef,invalid,payload,host}=await seedRejectedBatch(f);
+ host.approvedRetry=host.retryBatch;delete host.retryBatch;
+ const saved=f.readKV(key),step=invalid.stepId;
+ saved.retriedReceipts={[step]:{...saved.invalidReceipts[step],approvedAt:1,inputHash:payload.retryBatch.inputHash}};
+ delete saved.invalidReceipts[step];f.writeKV(key,saved);
+ await f.restart();
+ assert.deepEqual((await f.call('reading.get',{activityId})).retryBatch,payload.retryBatch);
+ await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ assert.equal(f.state.models.length,0);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.models.length,1);assert.equal(f.state.approvals??0,0);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+});
+
+test('F2 approval remains usable after a temporary lease failure before replacement submission',async t=>{
+ const f=await fixture(t),{activityId,resultRef,invalid,payload}=await seedRejectedBatch(f);
+ f.state.nextLeaseFailure='BUDDY_SOCIAL_DENIED';
+ const failed=await f.call('reading.continue',payload);
+ assert.equal(failed.lastFailureCode,'BUDDY_SOCIAL_DENIED');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,0);
+ await f.restart();
+ assert.deepEqual((await f.call('reading.get',{activityId})).retryBatch,payload.retryBatch);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,1);
+ assert.deepEqual(f.readKV(resultRef),invalid);
 });
