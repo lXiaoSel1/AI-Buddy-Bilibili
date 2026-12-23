@@ -63,9 +63,11 @@ test('E2: plan rows get Watch now / History / More, a title or 「按兴趣挑�
   assert.ok(page.textOf(rows[0]).includes('按兴趣挑选 · 还剩 2 个') && page.textOf(rows[0]).includes('已安排'), page.textOf(rows[0]));
   assert.ok(page.textOf(rows[1]).includes('【开发日志】桌宠第 40 天') && page.textOf(rows[1]).includes('看完了'), 'a finished plan names its video, no raw “completed”');
   const later3 = page.all(n => n.type === 'button' && page.textOf(n).includes('现在看'), rows[2])[0];
-  assert.equal(later3.props.disabled, true);assert.ok(/开始|时间已过/.test(page.textOf(rows[2])));
+  assert.equal(later3.props.disabled, false);assert.match(page.textOf(rows[2]),/自动观看/);
+  await page.click(later3);
+  assert.deepEqual(page.calls.find(c=>c.action==='schedule.start').payload,{scheduleId:'p3',visual:true});
   await page.click(page.all(n => n.type === 'button' && page.textOf(n).includes('现在看'), rows[0])[0]);
-  assert.deepEqual(page.calls.find(c => c.action === 'schedule.start').payload, {scheduleId: 'p1', visual:true});
+  assert.deepEqual(page.calls.filter(c => c.action === 'schedule.start').at(-1).payload, {scheduleId: 'p1', visual:true});
   await page.click(page.all(n => n.props['aria-label'] === '更多', rows[0])[0]);
   await page.click('取消这个预约');
   assert.deepEqual(page.calls.find(c => c.action === 'schedule.cancel').payload, {scheduleId: 'p1'});

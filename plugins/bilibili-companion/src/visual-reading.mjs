@@ -12,8 +12,10 @@ export function visualTextRows(items,from,to,kind){
  for(const row of pool){if(chars+row.text.length>16000)continue;selected.push(row);chars+=row.text.length;}
  return {items:selected,omitted:kind==='segment'?rows.filter(x=>!selected.includes(x)).map(x=>x.id):[],sampled:selected.length<rows.length};
 }
-export function validVisualUnderstanding(value,ids){
- const keys=Object.keys(UNDERSTANDING_SCHEMA.properties);return value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k))&&typeof value.summary==='string'&&value.summary.length<=10000&&typeof value.notes==='string'&&value.notes.length<=100000&&typeof value.shareText==='string'&&value.shareText.length<=3000&&['completedMaterial','shareWorthy','commentWorthy'].every(k=>typeof value[k]==='boolean')&&Array.isArray(value.evidenceRefs)&&value.evidenceRefs.length>0&&value.evidenceRefs.length<=ids.size&&value.evidenceRefs.every(x=>typeof x==='string'&&ids.has(x))&&Array.isArray(value.interestTags)&&value.interestTags.length<=5&&value.interestTags.every(x=>typeof x==='string'&&x.length<=100);
+export function validVisualUnderstanding(value,ids,{processed=false}={}){
+ const keys=Object.keys(UNDERSTANDING_SCHEMA.properties);return value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>keys.includes(k))&&typeof value.summary==='string'&&value.summary.length<=10000&&typeof value.notes==='string'&&value.notes.length<=100000&&typeof value.shareText==='string'&&value.shareText.length<=3000&&['completedMaterial','shareWorthy','commentWorthy'].every(k=>typeof value[k]==='boolean')&&Array.isArray(value.evidenceRefs)&&value.evidenceRefs.length>0&&value.evidenceRefs.length<=ids.size&&value.evidenceRefs.every(x=>typeof x==='string'&&ids.has(x))&&
+  (processed||value.summary.trim().length>0&&value.notes.trim().length>0&&new Set(value.evidenceRefs).size===value.evidenceRefs.length)&&
+  Array.isArray(value.interestTags)&&value.interestTags.length<=5&&value.interestTags.every(x=>typeof x==='string'&&x.length<=100);
 }
 export function visualRequest({a,c,lease,operation,parameters}){return {platform:'bilibili',operation,contextToken:c.contextToken,leaseId:lease.leaseId,generation:lease.generation,connectionRef:a.connectionRef,video:a.video,parameters:{readingId:a.id,...parameters}};}
 export function retainVisualReceipt({a,record,receipt,writeRecord,externalReceipt=false}){

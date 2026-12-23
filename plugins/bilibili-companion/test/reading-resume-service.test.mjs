@@ -40,9 +40,18 @@ async function fixture(t){
    }
    if(op==='get'){const value=clone(reading),gate=state.nextGetGate;state.nextGetGate=null;if(gate){gate.entered.resolve();await gate.release.promise;}return value;}
    if(op==='confirm'){if(state.nextConfirmFailure){const code=state.nextConfirmFailure;state.nextConfirmFailure=null;throw Object.assign(Error(code),{code});}assert.equal(p.planHash,reading.planHash);assert.equal(p.confirmed,true);reading.confirmed=true;reading.phase='reading';return clone(reading);}
+   if(op==='continue'){
+    assert.equal(p.confirmed,true);assert.equal(p.planHash,reading.planHash);
+    assert.deepEqual(p.retryBatch,reading.retryBatch);
+    state.approvals=(state.approvals??0)+1;
+    reading.approvedRetry=reading.retryBatch;delete reading.retryBatch;
+    if(state.sleepAfterApproval)scope.sleeping=true;
+    if(state.loseApproval){state.loseApproval=false;throw Object.assign(Error('IPC disconnected'),{code:'IPC_DISCONNECTED'});}
+    return clone(reading);
+   }
    if(op==='pause'){reading.phase='paused';reading.modelReason='BILI_FULL_PAUSED';return clone(reading);}
    if(op==='stop'){reading.phase='cancelled';return clone(reading);}
-   if(op==='read'){const gate=state.nextReadGate;state.nextReadGate=null;if(gate){gate.entered.resolve();await new Promise((resolve,reject)=>{const abort=()=>reject(Object.assign(Error('Paused before any model submission'),{code:'BILI_CANCELLED'}));if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});});}reading.phase='reading';reading.modelReason=null;return {batchId:'batch-1',stepKind:'summary',finalSummary:true,inputHash:'input-hash',visualMaterialRefs:['sheet'],material:{videoId:video.videoId,coverage:'frames',complete:false,sourceRefs:[],items:[{id:'frame-1',imageRef:'sheet'}],coverageNotes:'Fixture'}};}
+   if(op==='read'){const gate=state.nextReadGate;state.nextReadGate=null;if(gate){gate.entered.resolve();await new Promise((resolve,reject)=>{const abort=()=>reject(Object.assign(Error('Paused before any model submission'),{code:'BILI_CANCELLED'}));if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});});}reading.phase='reading';reading.modelReason=null;return {batchId:reading.approvedRetry?'batch-replacement':'batch-1',stepKind:'summary',finalSummary:true,inputHash:'input-hash',visualMaterialRefs:['sheet'],material:{videoId:video.videoId,coverage:'frames',complete:false,sourceRefs:[],items:[{id:'frame-1',imageRef:'sheet'}],coverageNotes:'Fixture'}};}
    throw Error(payload.operation);
   }
   if(method==='models.request'){state.models.push(clone(payload));const r=state.hostRecords.get(payload.readingId);r.phase='completed';r.progress.completed=2;r.coverage={images:{completed:1,total:1},cues:{completed:1,total:1},complete:true};r.calls=[{stepId:payload.stepId,status:'completed',processed:true,providerRequestId:'provider'}];const result={requestId:'provider',understanding:{summary:'Source-backed fixture',notes:'Visible fixture',evidenceRefs:['frame-1'],completedMaterial:true,shareWorthy:false,commentWorthy:false,shareText:'',interestTags:[]}};return state.modelTextWrap?{requestId:result.requestId,text:state.modelTextWrap(JSON.stringify(result.understanding))}:result;}
@@ -394,4 +403,115 @@ for(const reason of ['BILI_FULL_SUMMARY_NO_PROGRESS','BILI_FULL_SUMMARY_GRAPH_CH
  assert.equal(card.readingStage,'summary');
  assert.deepEqual(f.readKV(resultRef),invalid);
  assert.equal(f.state.models.length,0);
+});
+
+for(const changed of [true,false])test('F2 receipt repair binds normalized metadata to the original payment, changed='+changed,async t=>{
+ const f=await fixture(t),{a,key,resultRef,invalid,host}=await seedLegacyFenced(f);
+ const receipt=host.recoveredResults[0];
+ invalid.result.text=JSON.stringify({...receipt.understanding,confidence:.9});
+ f.writeKV(resultRef,invalid);
+ receipt.result=clone(invalid.result);
+ if(changed)receipt.result.text=receipt.result.text.replace('0.9','0.8');
+ await f.restart();
+ const run=()=>f.call('reading.continue',{activityId:a.id});
+ if(changed)await assert.rejects(run(),{code:'BILI_FULL_RESULT_CONFLICT'});
+ else{
+  assert.equal((await run()).state,'completed');
+  assert.equal(f.readKV(key).recoveredInvalidReceipts[receipt.stepId].resultRef,resultRef);
+ }
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ assert.equal(f.state.models.length,0);
+});
+
+async function seedRejectedBatch(f){
+ const {a,key,stepId,resultRef,invalid,host}=await seedLegacyFenced(f);
+ const receipt=host.recoveredResults[0];
+ invalid.result.text='{"completedMaterial":true}';
+ f.writeKV(resultRef,invalid);
+ Object.assign(receipt,{receiptKind:'invalid',result:clone(invalid.result),schemaInvalid:true,understanding:{completedMaterial:true}});
+ host.calls[0].processed=false;
+ const retryBatch={stepId,providerRequestId:receipt.providerRequestId,inputHash:receipt.inputHash,revision:7};
+ Object.assign(host,{revision:7,phase:'paused',progress:{completed:0,total:2},coverage:{complete:false},finalBatchId:null,finalProviderRequestId:null,finalProcessed:false,retryBatch,modelReason:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ return {activityId:a.id,key,resultRef,invalid,host,payload:{activityId:a.id,confirmed:true,planHash:host.planHash,retryBatch}};
+}
+for(const lost of [true,false])test('F2 retry retains raw payment and needs explicit confirmation even after a lost approval response, lost='+lost,async t=>{
+ const f=await fixture(t),{activityId,key,resultRef,invalid,payload}=await seedRejectedBatch(f);
+ const view=await f.call('reading.get',{activityId});
+ assert.deepEqual(view.retryBatch,payload.retryBatch);assert.equal(view.progress.completed,0);
+ await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ await assert.rejects(f.call('reading.continue',{...payload,confirmed:false}),{code:'BILI_CONTROL_STALE'});
+ await assert.rejects(f.call('reading.continue',{...payload,retryBatch:{...payload.retryBatch,stepId:'changed'}}),{code:'BILI_CONTROL_STALE'});
+ if(lost){
+  f.state.loseApproval=true;
+  await assert.rejects(f.call('reading.continue',payload),{code:'IPC_DISCONNECTED'});
+  await f.restart();
+  assert.deepEqual((await f.call('reading.get',{activityId})).retryBatch,payload.retryBatch);
+  await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ }
+ assert.equal(f.state.models.length,0);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ const saved=f.readKV(key);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ assert.equal(saved.retriedReceipts[invalid.stepId].resultRef,resultRef);
+ assert.equal(saved.results['batch-replacement'].providerRequestId,'provider');
+ await assert.rejects(f.call('reading.continue',payload),{code:'BILI_CONTROL_STALE'});
+ assert.equal(f.state.models.length,1);
+});
+
+test('F2 rejects mismatched local receipt and an uncertain submission before retrying',async t=>{
+ const f=await fixture(t),{activityId,resultRef,invalid,host,payload}=await seedRejectedBatch(f);
+ f.writeKV(resultRef,{...invalid,result:{...invalid.result,text:'changed'}});
+ assert.equal((await f.call('reading.get',{activityId})).retryBatch,undefined);
+ await assert.rejects(f.call('reading.continue',payload),{code:'BILI_CONTROL_STALE'});
+ f.writeKV(resultRef,invalid);
+ host.needsReview=true;
+ assert.equal((await f.call('reading.get',{activityId})).retryBatch,undefined);
+ await assert.rejects(f.call('reading.continue',payload),{code:'BILI_VISION_UNCERTAIN'});
+ assert.equal(f.state.models.length,0);
+});
+
+test('F2 approval survives interruption before tick and restart without automatic charge or fresh grant',async t=>{
+ const f=await fixture(t),{activityId,key,resultRef,invalid,payload}=await seedRejectedBatch(f);
+ f.state.sleepAfterApproval=true;
+ assert.equal((await f.call('reading.continue',payload)).reason,'waiting-sleep');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,0);
+ f.scope.sleeping=false;
+ await f.restart();
+ const view=await f.call('reading.get',{activityId});
+ assert.deepEqual(view.retryBatch,payload.retryBatch);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ assert.equal(f.state.models.length,0);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.models.length,1);assert.equal(f.state.approvals,1);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+ assert.equal(f.readKV(key).retriedReceipts[invalid.stepId].resultRef,resultRef);
+});
+
+test('F2 archived original from a prior interrupted grant needs an explicit click for the same grant',async t=>{
+ const f=await fixture(t),{activityId,key,resultRef,invalid,payload,host}=await seedRejectedBatch(f);
+ host.approvedRetry=host.retryBatch;delete host.retryBatch;
+ const saved=f.readKV(key),step=invalid.stepId;
+ saved.retriedReceipts={[step]:{...saved.invalidReceipts[step],approvedAt:1,inputHash:payload.retryBatch.inputHash}};
+ delete saved.invalidReceipts[step];f.writeKV(key,saved);
+ await f.restart();
+ assert.deepEqual((await f.call('reading.get',{activityId})).retryBatch,payload.retryBatch);
+ await assert.rejects(f.call('reading.continue',{activityId}),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+ assert.equal(f.state.models.length,0);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.models.length,1);assert.equal(f.state.approvals??0,0);
+ assert.deepEqual(f.readKV(resultRef),invalid);
+});
+
+test('F2 approval remains usable after a temporary lease failure before replacement submission',async t=>{
+ const f=await fixture(t),{activityId,resultRef,invalid,payload}=await seedRejectedBatch(f);
+ f.state.nextLeaseFailure='BUDDY_SOCIAL_DENIED';
+ const failed=await f.call('reading.continue',payload);
+ assert.equal(failed.lastFailureCode,'BUDDY_SOCIAL_DENIED');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,0);
+ await f.restart();
+ assert.deepEqual((await f.call('reading.get',{activityId})).retryBatch,payload.retryBatch);
+ assert.equal((await f.call('reading.continue',payload)).state,'completed');
+ assert.equal(f.state.approvals,1);assert.equal(f.state.models.length,1);
+ assert.deepEqual(f.readKV(resultRef),invalid);
 });

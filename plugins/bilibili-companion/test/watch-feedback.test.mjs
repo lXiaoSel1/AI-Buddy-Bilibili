@@ -86,3 +86,19 @@ test('the current schedule card sends the activity it is displaying',async t=>{
  await page.click(button(page,'继续'));
  assert.equal(request.activityId,visible.id);
 });
+
+test('F2 paused schedule rows only continue their own viewing and an unstarted plan targets its own start',async t=>{
+ const plans=['first','second','unstarted'].map(id=>({id,state:'paused',day,startMinute:0,endMinute:1440,participants:['deepseek'],remaining:1}));
+ const history=plans.slice(0,2).map(({id})=>record({id:'watch-'+id,scheduleId:id,state:'paused'}));
+ const {page}=fixture(t,{plans,history,over:{continue:()=>ok({resumed:false,reason:'waiting-sleep'}),'schedule.start':()=>ok({state:'waiting-sleep'})}});
+ await page.settle();
+ const rows=()=>page.all(n=>n.type==='article'&&String(n.props.className).includes('bili-plan'));
+ assert.equal(rows().length,3);
+ const inRow=(n,label)=>page.all(b=>b.type==='button'&&page.textOf(b).includes(label),rows()[n]);
+ await page.click(inRow(1,'继续')[0]);
+ assert.deepEqual(page.calls.find(c=>c.action==='continue').payload,{activityId:'watch-second'});
+ assert.equal(inRow(2,'继续').length,0);
+ await page.click(inRow(2,'现在看')[0]);
+ assert.deepEqual(page.calls.find(c=>c.action==='schedule.start').payload,{scheduleId:'unstarted',visual:true});
+ assert.equal(page.calls.filter(c=>c.action==='continue').length,1);
+});

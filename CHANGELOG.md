@@ -1,3 +1,10 @@
+## 2.0.19
+
+- 配合 AI 酱 2.1.1，从原始回执恢复可兼容的额外字段和超量标签。未看完或证据无效不会计入观看，结果未知时不会自动重发。确认重新请求失败片段可能产生新费用。
+- 时段限制用于自动开始。同日手动观看计入预约，过期未确认的自动暂停不挤占次日新安排。保留原有已确认跨日进度。
+- Use AI Buddy 2.1.1 to recover compatible responses from saved receipts. Invalid evidence still blocks completion. A new request for a failed segment requires confirmation and may incur charges. Unknown submissions are never replayed automatically.
+- Schedule windows govern automatic starts. Same-day manual starts count toward their plan. Expired unconfirmed attempts no longer block the next day, and confirmed cross-day progress is retained.
+
 ## 2.0.18 — 2026-11-19
 
 - 配合本体 2.1.0：某个分 P 的整条字幕时间整体偏了整数小时、减去后正好落进视频时长时自动校正，并注明「字幕整体偏了 1 小时，已校正。」；对不上的字幕跳过，靠画面和简介接着看。字幕结构问题的暂停说明会写出分 P 和问题类型。

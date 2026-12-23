@@ -35,3 +35,27 @@ for(const lang of ['zh-CN','en']){
 for(const lang of ['zh-CN','en'])test(lang+': a receipt-recovered paused DTO keeps Continue available without automatically resuming',async t=>{
  const {page,reading,calls}=fixture(t,{lang});Object.assign(reading,{activityId:'full-reading-1',confirmed:true,phase:'paused',modelReason:null,pauseReason:'receipt-recovered',needsReview:false,coverage:{complete:true,images:{completed:1,total:1},cues:{completed:1,total:1}},results:[{stepId:'batch-1',summary:'Original fenced observation',notes:'Original fenced detail',evidenceRefs:['frame-1']}]});await open(page,lang);assert.equal(page.button(lang==='en'?'Continue reading':'继续阅读').props.disabled,false);assert.ok(!page.text().includes(lang==='en'?'The model returned an incomplete schema or evidence.':'模型已返回，但字段或证据不完整。'));assert.equal(calls.filter(call=>call.action==='reading.continue'||call.action==='reading.confirm').length,0);
 });
+
+for(const lang of ['zh-CN','en'])test(lang+': F2 a known rejected batch requires a separate cost confirmation tied to the visible receipt',async t=>{
+ const en=lang==='en',{page,reading,calls}=fixture(t,{lang});
+ const retryBatch={stepId:'failed-batch',inputHash:'input',providerRequestId:'payment',revision:7};
+ Object.assign(reading,{confirmed:true,phase:'paused',modelReason:'BILI_FULL_MATERIAL_NOT_COMPLETED',needsReview:false,retryBatch});
+ await open(page,lang);
+ const label=en?'Retry this batch':'重试这批材料';
+ await page.click(label);
+ assert.ok(page.text().includes(en?'may be billed again':'可能再次收费'));
+ await page.click(en?'Cancel':'取消');
+ assert.equal(page.count('reading.continue'),0);
+ await page.click(label);
+ await page.click(en?'Confirm retry and continue':'确认重试并继续');
+ assert.deepEqual(calls.find(c=>c.action==='reading.continue').payload,{activityId:reading.readingId,confirmed:true,planHash:reading.planHash,retryBatch});
+ assert.equal(page.count('reading.continue'),1);
+});
+for(const [code,phrase] of [['BILI_FULL_MEDIA_TIMEOUT','下载视频超时'],['BILI_FULL_ORIGINAL_UNAVAILABLE','取不到原视频'],['BILI_VISION_UNCERTAIN','上次模型请求结果待核对'],['MODEL_OUTPUT_TRUNCATED','模型回复被截断']])
+ test('F2 explains '+code+' without offering a paid retry',async t=>{
+  const {page,reading}=fixture(t);
+  Object.assign(reading,{confirmed:true,phase:'paused',modelReason:code,needsReview:code==='BILI_VISION_UNCERTAIN'});
+  await open(page);
+  assert.ok(page.text().includes(phrase));
+  assert.equal(page.all(node=>node.type==='button'&&page.textOf(node)==='重试这批材料').length,0);
+ });

@@ -44,3 +44,20 @@ for(const [name,refs,validation] of [
  await assert.rejects(f.run(),{code:validation?'BILI_FULL_RESULT_CONFLICT':'BILI_FULL_MATERIAL_NOT_COMPLETED'});
  assert.equal(f.models,1);
 });
+
+test('F2 full reading tolerates incidental model metadata without enabling sharing or replaying',async()=>{
+ const f=fixture({summaryResponse:value=>{
+  delete value.shareWorthy;delete value.shareText;delete value.commentWorthy;
+  return {requestId:'paid',text:JSON.stringify({...value,confidence:.8,interestTags:['a','b','c','d','e','f']})};
+ }});
+ const result=await f.run();
+ assert.deepEqual(result.understanding,{summary:'Visible fact',notes:'Uncertain audio.',evidenceRefs:['frame-1'],completedMaterial:true,shareWorthy:false,commentWorthy:false,shareText:'',interestTags:['a','b','c','d','e']});
+ assert.equal((await f.run()).complete,true);assert.equal(f.models,1);
+});
+for(const changes of [{summary:'',notes:'   ',evidenceRefs:['frame-1','frame-1']},{summary:' '},{notes:' '},{evidenceRefs:[]},{evidenceRefs:['frame-1','frame-1']},{toolCall:'send'},{confidence:1,evidenceRefs:['frame-1','invented']},{completedMaterial:'true'},{interestTags:['a','b','c','d','e',{}]}])
+ test('F2 never repairs authorization, completion or bad evidence from '+JSON.stringify(changes),async()=>{
+  const f=fixture({summaryResponse:value=>({requestId:'paid',understanding:{...value,...changes}})});
+  await assert.rejects(f.run(),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+  await assert.rejects(f.run(),{code:'BILI_FULL_MATERIAL_NOT_COMPLETED'});
+  assert.equal(f.models,1);assert.deepEqual(f.record.results,{});
+ });
